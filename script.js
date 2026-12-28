@@ -1,3 +1,78 @@
+// ==========================================
+// CHATX PASSWORD-LOCKED GEMINI API KEY
+// ==========================================
+// Generate ENCRYPTED_KEY with your lock-key.html utility.
+// This client-side lock deters casual access; it cannot hide a key
+// from someone inspecting a public GitHub Pages site or its runtime.
+
+const ENCRYPTED_KEY = "Cwc5BVtyD4XLJIuoMN8taYldXlJJFad0LuENE7rzBbuCNFCLqehgzJVrqV7SCzqtXZCYy3qmhcpeCXqPrK49FR8xAYGt6rMQkzgowagk+SWDESRSaA58FiY6oCDoFuDr1w==";
+let unlockedKey = null;
+
+// Remove the API key saved by the previous per-visitor version.
+try {
+    localStorage.removeItem("geminiApiKey");
+} catch (error) {
+    console.warn("Could not clear the old API key:", error);
+}
+
+async function unlockApiKey(password) {
+    if (unlockedKey) return unlockedKey;
+    if (!ENCRYPTED_KEY) {
+        throw new Error("Encrypted API key is not configured yet.");
+    }
+    if (!password) {
+        throw new Error("Enter the ChatX password.");
+    }
+    if (!window.crypto || !crypto.subtle) {
+        throw new Error("Secure Web Crypto is unavailable. Open ChatX over HTTPS.");
+    }
+
+    let bytes;
+    try {
+        bytes = Uint8Array.from(atob(ENCRYPTED_KEY.trim()), c => c.charCodeAt(0));
+    } catch {
+        throw new Error("Encrypted API key has an invalid format.");
+    }
+    if (bytes.length < 29) {
+        throw new Error("Encrypted API key data is incomplete.");
+    }
+
+    const material = await crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(password),
+        "PBKDF2",
+        false,
+        ["deriveKey"]
+    );
+    const aesKey = await crypto.subtle.deriveKey(
+        {
+            name: "PBKDF2",
+            salt: bytes.slice(0, 16),
+            iterations: 600000,
+            hash: "SHA-256"
+        },
+        material,
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["decrypt"]
+    );
+
+    try {
+        const plain = await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv: bytes.slice(16, 28) },
+            aesKey,
+            bytes.slice(28)
+        );
+        const key = new TextDecoder().decode(plain).trim();
+        if (!key) throw new Error("Decrypted API key is empty.");
+        unlockedKey = key;
+        return unlockedKey;
+    } catch (error) {
+        if (error && error.message === "Decrypted API key is empty.") throw error;
+        throw new Error("Incorrect ChatX password or damaged encrypted key.");
+    }
+}
+
 // In-memory conversation history, per chat
 const conversations = {};
 
@@ -295,15 +370,14 @@ async function getAIResponse(
 ) {
 
 
-    // Each visitor uses their own key, stored only in their browser
-    let apiKey = localStorage.getItem("geminiApiKey");
-
+    // Unlock the shared API key when it is not already in memory.
+    let apiKey = unlockedKey;
     if (!apiKey) {
-        apiKey = (prompt("Enter your Gemini API key (from aistudio.google.com):") || "").trim();
-        if (!apiKey) {
-            throw new Error("No API key entered");
+        const password = prompt("Enter the ChatX password to unlock the API key:");
+        if (!password) {
+            throw new Error("ChatX password required. Unlock it in Settings → API KEY.");
         }
-        localStorage.setItem("geminiApiKey", apiKey);
+        apiKey = await unlockApiKey(password);
     }
 
     const history = conversations[chatId] || (conversations[chatId] = []);
@@ -313,40 +387,27 @@ async function getAIResponse(
     }
     const userTurn = { role: "user", parts };
 
-    // If a model is busy, try again, then fall back to other models
-    const models = ["gemini-3.6-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"];
-    let response;
-
-    for (const [attempt, model] of models.entries()) {
-        response = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`,
-            {
-                method: "POST",
-                headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-                body: JSON.stringify({
-                    contents: [...history.slice(-12), userTurn],
-                    // 3.8 Flash does not support "minimal"
-                    generationConfig: {
-                        thinkingConfig: { thinkingLevel: model === "gemini-3.8-flash" ? "low" : "minimal" }
-                    }
-                })
-            }
-        );
-
-        // Stop on success, or on errors that retrying will not fix
-        if (![429, 500, 503].includes(response.status) || attempt === models.length - 1) {
-            break;
+    const response = await fetch(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:streamGenerateContent?alt=sse",
+        {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "x-goog-api-key": apiKey
+            },
+            body: JSON.stringify({
+                contents: [...history.slice(-12), userTurn],
+                generationConfig: { thinkingConfig: { thinkingLevel: "minimal" } }
+            })
         }
-
-        await new Promise(resolve => setTimeout(resolve, 1000));
-    }
+    );
 
     if (!response.ok) {
         const data = await response.json().catch(() => ({}));
         const reason = data.error?.message || `Request failed (${response.status})`;
         // Ask for the key again next time if it was rejected
         if ([401, 403].includes(response.status) || /api key/i.test(reason)) {
-            localStorage.removeItem("geminiApiKey");
+            unlockedKey = null;
         }
         throw new Error(reason);
     }
@@ -1834,6 +1895,16 @@ function openSettings() {
             <div class="settings-content">
 
                 <div class="setting-item">
+                    <div>
+                        <strong>API KEY</strong>
+                        <small>Unlock and manage the ChatX Gemini API key</small>
+                    </div>
+                    <button class="setting-action" onclick="openApiKeySettings()">
+                        🔑 Open
+                    </button>
+                </div>
+
+                <div class="setting-item">
 
                     <div>
 
@@ -1933,6 +2004,134 @@ function closeSettings() {
 
     }
 
+}
+
+
+// ==========================================
+// API KEY SETTINGS
+// ==========================================
+
+function openApiKeySettings() {
+    const content = document.querySelector(".settings-content");
+    if (!content) return;
+
+    content.innerHTML = `
+        <div class="setting-item" style="display:block;">
+            <div style="margin-bottom:14px;">
+                <strong>Unlock API KEY</strong>
+                <small style="display:block;margin-top:5px;">
+                    Enter the ChatX password to unlock the Gemini API key.
+                </small>
+            </div>
+
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <input
+                    id="chatxApiPassword"
+                    type="password"
+                    placeholder="Enter ChatX password"
+                    autocomplete="current-password"
+                    style="flex:1;min-width:160px;padding:11px 12px;border-radius:10px;"
+                >
+                <button class="setting-action" onclick="unlockApiKeyFromSettings()">
+                    Unlock
+                </button>
+            </div>
+
+            <p id="chatxApiKeyStatus" role="status" aria-live="polite"></p>
+
+            <div id="chatxApiKeyTools" style="display:none;margin-top:16px;">
+                <label for="chatxApiKeyValue" style="display:block;margin-bottom:7px;">
+                    Gemini API key
+                </label>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <input
+                        id="chatxApiKeyValue"
+                        type="password"
+                        readonly
+                        autocomplete="off"
+                        style="flex:1;min-width:160px;padding:11px 12px;border-radius:10px;"
+                    >
+                    <button id="chatxApiKeyVisibility" class="setting-action" onclick="toggleApiKeyVisibility()">
+                        Show
+                    </button>
+                    <button class="setting-action" onclick="copyApiKey()">
+                        Copy
+                    </button>
+                </div>
+                <button class="setting-danger" style="margin-top:12px;" onclick="lockApiKey()">
+                    Lock API KEY
+                </button>
+            </div>
+        </div>
+
+        <button class="setting-action" style="margin-top:12px;" onclick="backToSettings()">
+            ← Back to Settings
+        </button>
+    `;
+
+    if (unlockedKey) showUnlockedApiKey();
+}
+
+async function unlockApiKeyFromSettings() {
+    const passwordInput = document.getElementById("chatxApiPassword");
+    const status = document.getElementById("chatxApiKeyStatus");
+    if (!passwordInput || !status) return;
+
+    try {
+        await unlockApiKey(passwordInput.value);
+        passwordInput.value = "";
+        status.textContent = "API key unlocked successfully.";
+        showUnlockedApiKey();
+    } catch (error) {
+        status.textContent = error.message;
+    }
+}
+
+function showUnlockedApiKey() {
+    const tools = document.getElementById("chatxApiKeyTools");
+    const keyInput = document.getElementById("chatxApiKeyValue");
+    if (!tools || !keyInput || !unlockedKey) return;
+
+    tools.style.display = "block";
+    keyInput.value = unlockedKey;
+    keyInput.type = "password";
+    const visibilityButton = document.getElementById("chatxApiKeyVisibility");
+    if (visibilityButton) visibilityButton.textContent = "Show";
+}
+
+function toggleApiKeyVisibility() {
+    const keyInput = document.getElementById("chatxApiKeyValue");
+    const button = document.getElementById("chatxApiKeyVisibility");
+    if (!keyInput) return;
+
+    keyInput.type = keyInput.type === "password" ? "text" : "password";
+    if (button) button.textContent = keyInput.type === "password" ? "Show" : "Hide";
+}
+
+async function copyApiKey() {
+    if (!unlockedKey) return;
+    const status = document.getElementById("chatxApiKeyStatus");
+    try {
+        await navigator.clipboard.writeText(unlockedKey);
+        if (status) status.textContent = "API key copied.";
+    } catch (error) {
+        if (status) status.textContent = "Copy failed. Check browser clipboard permissions.";
+    }
+}
+
+function lockApiKey() {
+    unlockedKey = null;
+    const tools = document.getElementById("chatxApiKeyTools");
+    const keyInput = document.getElementById("chatxApiKeyValue");
+    const status = document.getElementById("chatxApiKeyStatus");
+    if (keyInput) keyInput.value = "";
+    if (tools) tools.style.display = "none";
+    if (status) status.textContent = "API key locked.";
+}
+
+function backToSettings() {
+    closeSettings();
+    openSettings();
 }
 
 
@@ -2234,3 +2433,4 @@ document.addEventListener(
 
     }
 );
+
