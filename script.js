@@ -1,12 +1,16 @@
 // ==========================================
-// CHATX PASSWORD-LOCKED GEMINI API KEY
+// CHATX PASSWORD-LOCKED GEMINI API KEYS
 // ==========================================
-// Generate ENCRYPTED_KEY with your lock-key.html utility.
-// This client-side lock deters casual access; it cannot hide a key
-// from someone inspecting a public GitHub Pages site or its runtime.
+// Generate each encrypted value with lock-key.html using the SAME password.
+// This client-side lock deters casual access; it cannot hide keys from someone
+// inspecting a public GitHub Pages site or its runtime.
 
-const ENCRYPTED_KEY = "Cwc5BVtyD4XLJIuoMN8taYldXlJJFad0LuENE7rzBbuCNFCLqehgzJVrqV7SCzqtXZCYy3qmhcpeCXqPrK49FR8xAYGt6rMQkzgowagk+SWDESRSaA58FiY6oCDoFuDr1w==";
-let unlockedKey = null;
+const ENCRYPTED_KEYS = [
+    "l41HZHXyWrzAJCDmJKkVBUyE734BTuOpvq4WCzBkMlrCx0Hkqacy/u9cXbSVgv9ymxoGfg7NBJ/ZWYuZEw4z2z+BEEpSfmdy5/rVbvsUE9Ke6dZTzyJSxd/CSBF5RhS7xA==", // API Key 1 encrypted value
+    "IFOT30OUO5ZnVIg2PPNYJC5A2S4kVkh2OVaZympFGs/a3jsY3bFx5tLayy3JoWyPb2d/1WigQ/6GuGcOUK7YCIPLSfp2douvlP/nWIJ0GMlWv1RA1vThk6b6SPXm+D6Yhg=="  // API Key 2 encrypted value
+];
+const unlockedKeys = [null, null];
+let selectedApiKeyIndex = 0;
 
 // Remove the API key saved by the previous per-visitor version.
 try {
@@ -15,58 +19,40 @@ try {
     console.warn("Could not clear the old API key:", error);
 }
 
-async function unlockApiKey(password) {
-    if (unlockedKey) return unlockedKey;
-    if (!ENCRYPTED_KEY) {
-        throw new Error("Encrypted API key is not configured yet.");
-    }
-    if (!password) {
-        throw new Error("Enter the ChatX password.");
-    }
+async function unlockApiKey(password, keyIndex = selectedApiKeyIndex) {
+    if (![0, 1].includes(keyIndex)) throw new Error("Invalid API key selection.");
+    if (unlockedKeys[keyIndex]) return unlockedKeys[keyIndex];
+    const encryptedKey = ENCRYPTED_KEYS[keyIndex];
+    if (!encryptedKey) throw new Error(`API Key ${keyIndex + 1} has not been configured.`);
+    if (!password) throw new Error("Enter the ChatX password.");
     if (!window.crypto || !crypto.subtle) {
         throw new Error("Secure Web Crypto is unavailable. Open ChatX over HTTPS.");
     }
 
     let bytes;
     try {
-        bytes = Uint8Array.from(atob(ENCRYPTED_KEY.trim()), c => c.charCodeAt(0));
+        bytes = Uint8Array.from(atob(encryptedKey.trim()), c => c.charCodeAt(0));
     } catch {
         throw new Error("Encrypted API key has an invalid format.");
     }
-    if (bytes.length < 29) {
-        throw new Error("Encrypted API key data is incomplete.");
-    }
+    if (bytes.length < 29) throw new Error("Encrypted API key data is incomplete.");
 
     const material = await crypto.subtle.importKey(
-        "raw",
-        new TextEncoder().encode(password),
-        "PBKDF2",
-        false,
-        ["deriveKey"]
+        "raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]
     );
     const aesKey = await crypto.subtle.deriveKey(
-        {
-            name: "PBKDF2",
-            salt: bytes.slice(0, 16),
-            iterations: 600000,
-            hash: "SHA-256"
-        },
-        material,
-        { name: "AES-GCM", length: 256 },
-        false,
-        ["decrypt"]
+        { name: "PBKDF2", salt: bytes.slice(0, 16), iterations: 600000, hash: "SHA-256" },
+        material, { name: "AES-GCM", length: 256 }, false, ["decrypt"]
     );
 
     try {
         const plain = await crypto.subtle.decrypt(
-            { name: "AES-GCM", iv: bytes.slice(16, 28) },
-            aesKey,
-            bytes.slice(28)
+            { name: "AES-GCM", iv: bytes.slice(16, 28) }, aesKey, bytes.slice(28)
         );
         const key = new TextDecoder().decode(plain).trim();
         if (!key) throw new Error("Decrypted API key is empty.");
-        unlockedKey = key;
-        return unlockedKey;
+        unlockedKeys[keyIndex] = key;
+        return key;
     } catch (error) {
         if (error && error.message === "Decrypted API key is empty.") throw error;
         throw new Error("Incorrect ChatX password or damaged encrypted key.");
@@ -370,14 +356,12 @@ async function getAIResponse(
 ) {
 
 
-    // Unlock the shared API key when it is not already in memory.
-    let apiKey = unlockedKey;
+    // Unlock the selected API key when it is not already in memory.
+    let apiKey = unlockedKeys[selectedApiKeyIndex];
     if (!apiKey) {
-        const password = prompt("Enter the ChatX password to unlock the API key:");
-        if (!password) {
-            throw new Error("ChatX password required. Unlock it in Settings → API KEY.");
-        }
-        apiKey = await unlockApiKey(password);
+        const password = prompt(`Enter the ChatX password to unlock API Key ${selectedApiKeyIndex + 1}:`);
+        if (!password) throw new Error("ChatX password required. Unlock it in Settings → API KEY.");
+        apiKey = await unlockApiKey(password, selectedApiKeyIndex);
     }
 
     const history = conversations[chatId] || (conversations[chatId] = []);
@@ -407,7 +391,7 @@ async function getAIResponse(
         const reason = data.error?.message || `Request failed (${response.status})`;
         // Ask for the key again next time if it was rejected
         if ([401, 403].includes(response.status) || /api key/i.test(reason)) {
-            unlockedKey = null;
+            unlockedKeys[selectedApiKeyIndex] = null;
         }
         throw new Error(reason);
     }
@@ -2018,115 +2002,104 @@ function openApiKeySettings() {
     content.innerHTML = `
         <div class="setting-item" style="display:block;">
             <div style="margin-bottom:14px;">
-                <strong>Unlock API KEY</strong>
-                <small style="display:block;margin-top:5px;">
-                    Enter the ChatX password to unlock the Gemini API key.
-                </small>
+                <strong>Manage Gemini API Keys</strong>
+                <small style="display:block;margin-top:5px;">Select which key to unlock, view, or use for ChatX.</small>
             </div>
-
+            <label for="chatxApiKeySelect" style="display:block;margin-bottom:7px;">Select API key</label>
+            <select id="chatxApiKeySelect" onchange="selectChatXApiKey(this.value)" style="width:100%;padding:11px 12px;border-radius:10px;margin-bottom:14px;">
+                <option value="0">API Key 1</option>
+                <option value="1">API Key 2</option>
+            </select>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <input
-                    id="chatxApiPassword"
-                    type="password"
-                    placeholder="Enter ChatX password"
-                    autocomplete="current-password"
-                    style="flex:1;min-width:160px;padding:11px 12px;border-radius:10px;"
-                >
-                <button class="setting-action" onclick="unlockApiKeyFromSettings()">
-                    Unlock
-                </button>
+                <input id="chatxApiPassword" type="password" placeholder="Enter ChatX password" autocomplete="current-password" style="flex:1;min-width:160px;padding:11px 12px;border-radius:10px;">
+                <button class="setting-action" onclick="unlockApiKeyFromSettings()">Unlock</button>
             </div>
-
             <p id="chatxApiKeyStatus" role="status" aria-live="polite"></p>
-
             <div id="chatxApiKeyTools" style="display:none;margin-top:16px;">
-                <label for="chatxApiKeyValue" style="display:block;margin-bottom:7px;">
-                    Gemini API key
-                </label>
+                <label for="chatxApiKeyValue" style="display:block;margin-bottom:7px;">Selected Gemini API key</label>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                    <input
-                        id="chatxApiKeyValue"
-                        type="password"
-                        readonly
-                        autocomplete="off"
-                        style="flex:1;min-width:160px;padding:11px 12px;border-radius:10px;"
-                    >
-                    <button id="chatxApiKeyVisibility" class="setting-action" onclick="toggleApiKeyVisibility()">
-                        Show
-                    </button>
-                    <button class="setting-action" onclick="copyApiKey()">
-                        Copy
-                    </button>
+                    <input id="chatxApiKeyValue" type="password" readonly autocomplete="off" style="flex:1;min-width:160px;padding:11px 12px;border-radius:10px;">
+                    <button id="chatxApiKeyVisibility" class="setting-action" onclick="toggleApiKeyVisibility()">Show</button>
+                    <button class="setting-action" onclick="copyApiKey()">Copy</button>
                 </div>
-                <button class="setting-danger" style="margin-top:12px;" onclick="lockApiKey()">
-                    Lock API KEY
-                </button>
+                <button class="setting-action" style="margin-top:12px;" onclick="useSelectedApiKey()">Use this API key</button>
+                <button class="setting-danger" style="margin-top:12px;" onclick="lockApiKey()">Lock selected API key</button>
             </div>
         </div>
-
-        <button class="setting-action" style="margin-top:12px;" onclick="backToSettings()">
-            ← Back to Settings
-        </button>
+        <button class="setting-action" style="margin-top:12px;" onclick="backToSettings()">← Back to Settings</button>
     `;
+    if (unlockedKeys[selectedApiKeyIndex]) showUnlockedApiKey();
+}
 
-    if (unlockedKey) showUnlockedApiKey();
+function selectChatXApiKey(value) {
+    selectedApiKeyIndex = Number(value);
+    const status = document.getElementById("chatxApiKeyStatus");
+    const tools = document.getElementById("chatxApiKeyTools");
+    if (tools) tools.style.display = "none";
+    const password = document.getElementById("chatxApiPassword");
+    if (password) password.value = "";
+    if (status) status.textContent = `Selected API Key ${selectedApiKeyIndex + 1}.`;
+    if (unlockedKeys[selectedApiKeyIndex]) showUnlockedApiKey();
 }
 
 async function unlockApiKeyFromSettings() {
     const passwordInput = document.getElementById("chatxApiPassword");
     const status = document.getElementById("chatxApiKeyStatus");
     if (!passwordInput || !status) return;
-
     try {
-        await unlockApiKey(passwordInput.value);
+        await unlockApiKey(passwordInput.value, selectedApiKeyIndex);
         passwordInput.value = "";
-        status.textContent = "API key unlocked successfully.";
+        status.textContent = `API Key ${selectedApiKeyIndex + 1} unlocked successfully.`;
         showUnlockedApiKey();
-    } catch (error) {
-        status.textContent = error.message;
-    }
+    } catch (error) { status.textContent = error.message; }
 }
 
 function showUnlockedApiKey() {
     const tools = document.getElementById("chatxApiKeyTools");
     const keyInput = document.getElementById("chatxApiKeyValue");
-    if (!tools || !keyInput || !unlockedKey) return;
-
+    const key = unlockedKeys[selectedApiKeyIndex];
+    if (!tools || !keyInput || !key) return;
     tools.style.display = "block";
-    keyInput.value = unlockedKey;
+    keyInput.value = key;
     keyInput.type = "password";
-    const visibilityButton = document.getElementById("chatxApiKeyVisibility");
-    if (visibilityButton) visibilityButton.textContent = "Show";
+    const button = document.getElementById("chatxApiKeyVisibility");
+    if (button) button.textContent = "Show";
+}
+
+function useSelectedApiKey() {
+    if (!unlockedKeys[selectedApiKeyIndex]) return;
+    const status = document.getElementById("chatxApiKeyStatus");
+    if (status) status.textContent = `ChatX will use API Key ${selectedApiKeyIndex + 1} for new requests.`;
 }
 
 function toggleApiKeyVisibility() {
     const keyInput = document.getElementById("chatxApiKeyValue");
     const button = document.getElementById("chatxApiKeyVisibility");
     if (!keyInput) return;
-
     keyInput.type = keyInput.type === "password" ? "text" : "password";
     if (button) button.textContent = keyInput.type === "password" ? "Show" : "Hide";
 }
 
 async function copyApiKey() {
-    if (!unlockedKey) return;
+    const key = unlockedKeys[selectedApiKeyIndex];
+    if (!key) return;
     const status = document.getElementById("chatxApiKeyStatus");
     try {
-        await navigator.clipboard.writeText(unlockedKey);
-        if (status) status.textContent = "API key copied.";
+        await navigator.clipboard.writeText(key);
+        if (status) status.textContent = `API Key ${selectedApiKeyIndex + 1} copied.`;
     } catch (error) {
         if (status) status.textContent = "Copy failed. Check browser clipboard permissions.";
     }
 }
 
 function lockApiKey() {
-    unlockedKey = null;
+    unlockedKeys[selectedApiKeyIndex] = null;
     const tools = document.getElementById("chatxApiKeyTools");
     const keyInput = document.getElementById("chatxApiKeyValue");
     const status = document.getElementById("chatxApiKeyStatus");
     if (keyInput) keyInput.value = "";
     if (tools) tools.style.display = "none";
-    if (status) status.textContent = "API key locked.";
+    if (status) status.textContent = `API Key ${selectedApiKeyIndex + 1} locked.`;
 }
 
 function backToSettings() {
