@@ -200,32 +200,9 @@ function startThinkingAnimation(
     element
 ) {
 
-    let dots = 0;
-
-    element.classList.add(
-        "thinking"
-    );
-
-    element.textContent =
-        "Thinking 🤔";
-
-
-    thinkingTimer =
-        setInterval(() => {
-
-            dots++;
-
-            if (dots > 3) {
-                dots = 0;
-            }
-
-
-            element.textContent =
-                "Thinking" +
-                ".".repeat(dots) +
-                " 🤔";
-
-        }, 400);
+    element.classList.add("thinking");
+    element.innerHTML =
+        '<span class="typing" role="status" aria-label="Thinking"><i></i><i></i><i></i></span>';
 
 }
 
@@ -257,6 +234,58 @@ function stopThinkingAnimation(
 
 
 // ==========================================
+// ATTACHMENTS
+// ==========================================
+
+const TEXT_FILE = /\.(txt|md|csv|json|js|jsx|ts|tsx|html|css|py|java|c|cpp|h|cs|php|rb|go|rs|sql|xml|yml|yaml)$/i;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_TEXT_CHARS = 500000;
+
+async function fileToParts(file) {
+    if (file.size > MAX_FILE_BYTES) {
+        throw new Error("File is larger than 10 MB");
+    }
+
+    if (/^image\/(png|jpeg|webp|heic|heif)$/.test(file.type) || file.type === "application/pdf") {
+        const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+        });
+        return [{ inlineData: { mimeType: file.type, data: dataUrl.split(",")[1] } }];
+    }
+
+    let text = "";
+
+    if (/\.zip$/i.test(file.name)) {
+        const { default: JSZip } = await import("https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm");
+        const zip = await JSZip.loadAsync(file);
+
+        // Skip dependencies, secrets and lock files
+        const entries = Object.values(zip.files).filter(entry =>
+            !entry.dir &&
+            TEXT_FILE.test(entry.name) &&
+            !/(^|\/)(node_modules|\.git)\/|(^|\/)\.env|package-lock\.json$|secret|credential/i.test(entry.name)
+        );
+
+        for (const entry of entries) {
+            text += `\n--- ${entry.name} ---\n${await entry.async("string")}`;
+            if (text.length > MAX_TEXT_CHARS) break;
+        }
+    } else if (TEXT_FILE.test(file.name)) {
+        text = await file.text();
+    }
+
+    if (!text) {
+        throw new Error("Unsupported or empty file. Use an image, PDF, text/code file or ZIP.");
+    }
+
+    return [{ text: `File: ${file.name}\n${text.slice(0, MAX_TEXT_CHARS)}` }];
+}
+
+
+// ==========================================
 // STREAM GEMINI RESPONSE
 // ==========================================
 
@@ -278,7 +307,11 @@ async function getAIResponse(
     }
 
     const history = conversations[chatId] || (conversations[chatId] = []);
-    const userTurn = { role: "user", parts: [{ text: message || "Hello" }] };
+    const parts = [{ text: message || "Describe the attached file." }];
+    if (selectedFile) {
+        parts.push(...await fileToParts(selectedFile));
+    }
+    const userTurn = { role: "user", parts };
 
     const response = await fetch(
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:streamGenerateContent?alt=sse",
@@ -288,7 +321,10 @@ async function getAIResponse(
                 "Content-Type": "application/json",
                 "x-goog-api-key": apiKey
             },
-            body: JSON.stringify({ contents: [...history.slice(-12), userTurn] })
+            body: JSON.stringify({
+                contents: [...history.slice(-12), userTurn],
+                generationConfig: { thinkingConfig: { thinkingLevel: "minimal" } }
+            })
         }
     );
 
