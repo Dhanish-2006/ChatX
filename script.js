@@ -1,3 +1,6 @@
+// In-memory conversation history, per chat
+const conversations = {};
+
 
 // ==========================================
 // CHATX - FRONTEND JAVASCRIPT
@@ -166,7 +169,7 @@ async function sendMessage() {
         );
 
         content.textContent =
-            "Sorry, something went wrong. Please try again.";
+            `Sorry, something went wrong: ${error.message}`;
 
     }
 
@@ -263,81 +266,40 @@ async function getAIResponse(
 ) {
 
 
-    // ==========================================
-    // CREATE FORM DATA
-    // ==========================================
+    // Each visitor uses their own key, stored only in their browser
+    let apiKey = localStorage.getItem("geminiApiKey");
 
-    const formData =
-        new FormData();
-
-
-    formData.append(
-        "message",
-        message
-    );
-
-
-    formData.append(
-        "chatId",
-        chatId
-    );
-
-
-    // Add file if selected
-    if (selectedFile) {
-
-        formData.append(
-            "file",
-            selectedFile
-        );
-
+    if (!apiKey) {
+        apiKey = (prompt("Enter your Gemini API key (from aistudio.google.com):") || "").trim();
+        if (!apiKey) {
+            throw new Error("No API key entered");
+        }
+        localStorage.setItem("geminiApiKey", apiKey);
     }
 
+    const history = conversations[chatId] || (conversations[chatId] = []);
+    const userTurn = { role: "user", parts: [{ text: message || "Hello" }] };
 
-    // ==========================================
-    // SEND REQUEST
-    // ==========================================
-
-    const response =
-        await fetch(
-            "http://localhost:3000/chat",
-            {
-
-                method: "POST",
-
-                body: formData
-
-            }
-        );
-
-
-    // ==========================================
-    // CHECK RESPONSE
-    // ==========================================
+    const response = await fetch(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:streamGenerateContent?alt=sse",
+        {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "x-goog-api-key": apiKey
+            },
+            body: JSON.stringify({ contents: [...history.slice(-12), userTurn] })
+        }
+    );
 
     if (!response.ok) {
-
-        let data;
-
-        try {
-
-            data =
-                await response.json();
-
-        } catch {
-
-            throw new Error(
-                "Server error"
-            );
-
+        const data = await response.json().catch(() => ({}));
+        const reason = data.error?.message || `Request failed (${response.status})`;
+        // Ask for the key again next time if it was rejected
+        if ([401, 403].includes(response.status) || /api key/i.test(reason)) {
+            localStorage.removeItem("geminiApiKey");
         }
-
-
-        throw new Error(
-            data.error ||
-            "Server error"
-        );
-
+        throw new Error(reason);
     }
 
 
@@ -384,7 +346,7 @@ async function getAIResponse(
 
 
         const events =
-            buffer.split("\n\n");
+            buffer.split(/\r?\n\r?\n/);
 
 
         buffer =
@@ -422,24 +384,16 @@ async function getAIResponse(
                 );
 
 
-            // ==========================================
-            // ERROR
-            // ==========================================
-
             if (data.error) {
-
-                throw new Error(
-                    data.error
-                );
-
+                throw new Error(data.error.message);
             }
 
+            const text = (data.candidates?.[0]?.content?.parts || [])
+                .filter(part => !part.thought)
+                .map(part => part.text || "")
+                .join("");
 
-            // ==========================================
-            // FINISHED
-            // ==========================================
-
-            if (data.done) {
+            if (!text) {
                 continue;
             }
 
@@ -474,7 +428,7 @@ async function getAIResponse(
             // ==========================================
 
             fullResponse +=
-                data.text;
+                text;
 
 
             // ==========================================
@@ -518,6 +472,12 @@ async function getAIResponse(
     // ==========================================
     // SAVE COMPLETE RESPONSE
     // ==========================================
+
+    if (!fullResponse) {
+        throw new Error("Empty response from Gemini");
+    }
+
+    history.push(userTurn, { role: "model", parts: [{ text: fullResponse }] });
 
     if (fullResponse) {
 
