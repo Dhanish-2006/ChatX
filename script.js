@@ -313,20 +313,33 @@ async function getAIResponse(
     }
     const userTurn = { role: "user", parts };
 
-    const response = await fetch(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:streamGenerateContent?alt=sse",
-        {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                "x-goog-api-key": apiKey
-            },
-            body: JSON.stringify({
-                contents: [...history.slice(-12), userTurn],
-                generationConfig: { thinkingConfig: { thinkingLevel: "minimal" } }
-            })
+    // If a model is busy, try again, then fall back to other models
+    const models = ["gemini-3.6-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"];
+    let response;
+
+    for (const [attempt, model] of models.entries()) {
+        response = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`,
+            {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+                body: JSON.stringify({
+                    contents: [...history.slice(-12), userTurn],
+                    // 3.8 Flash does not support "minimal"
+                    generationConfig: {
+                        thinkingConfig: { thinkingLevel: model === "gemini-3.8-flash" ? "low" : "minimal" }
+                    }
+                })
+            }
+        );
+
+        // Stop on success, or on errors that retrying will not fix
+        if (![429, 500, 503].includes(response.status) || attempt === models.length - 1) {
+            break;
         }
-    );
+
+        await new Promise(resolve => setTimeout(resolve, 1000));
+    }
 
     if (!response.ok) {
         const data = await response.json().catch(() => ({}));
@@ -2221,4 +2234,3 @@ document.addEventListener(
 
     }
 );
-
